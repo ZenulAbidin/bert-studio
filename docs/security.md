@@ -47,9 +47,17 @@ Consequences:
 ## API keys
 
 - Keys are 256-bit random values from `secrets.token_urlsafe(32)`.
-- They are stored in MongoDB as plain text, so anyone with database access can
-  read them. Keep MongoDB on an internal network only, as the Compose file
-  does.
+- MongoDB holds only a SHA-256 hash of each key. Someone who reads the database
+  or a backup cannot use what they find as a key. They could still change data,
+  so keep MongoDB on an internal network only, as the Compose file does.
+- Version 1.0.0 and older stored the keys as plain text. The first start of a
+  newer version replaces them by their hashes, and the keys keep working.
+  Backups made before that still contain the plain keys: delete those backups
+  when you no longer need them, or create new keys and delete the old ones.
+- If any stored record of a key is revoked, the key is refused.
+- Never run version 1.0.0 or older on a database with hashed keys: it accepts
+  the hash itself as a key. See
+  [Going back to an older version](deployment.md#going-back-to-an-older-version).
 - Prefer the `Authorization: Bearer` header. Keys in `?api_key=` query
   strings end up in proxy and access logs.
 - Revoke unused keys on the API Keys page.

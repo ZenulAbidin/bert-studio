@@ -235,6 +235,13 @@ python3 -m unittest discover -s examples
   Give keys only to people you would give a shell on that machine.
 - Send API keys in the `Authorization` header. The `api_key` query parameter
   also works, but URLs end up in proxy and access logs.
+- Only a hash of each API key is stored. Keys from older versions keep working
+  and are replaced by their hash at the first start.
+- **Do not go back to v1.0.0 or older with a database that holds hashed
+  keys.** Those versions accept the stored hash itself as a key, so anyone who
+  has seen the database or a backup could use it to get in. Your real keys
+  would stop working too. [Going back safely](docs/deployment.md#going-back-to-an-older-version)
+  explains what to do first.
 
 See [SECURITY.md](SECURITY.md) to report a vulnerability, and
 [docs/security.md](docs/security.md) for details.
