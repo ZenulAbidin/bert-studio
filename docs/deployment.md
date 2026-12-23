@@ -167,6 +167,35 @@ docker compose build
 docker compose up -d
 ```
 
-Models in `/models` and data in MongoDB survive the rebuild. Check
-`GET /healthz` afterwards, and on a GPU host that `inference_device` is still
-`cuda`.
+Make a MongoDB backup first (see above). Models in `/models` and data in
+MongoDB survive the rebuild. Check `GET /healthz` afterwards, and on a GPU host
+that `inference_device` is still `cuda`.
+
+### Going back to an older version
+
+Versions after 1.0.0 store API keys as hashes. Version 1.0.0 and older accept
+such a hash as if it were a key, and refuse the real keys. So before you start
+an older version, take the hashed keys out of the database:
+
+1. Stop the backend:
+
+   ```bash
+   docker compose stop backend
+   ```
+
+2. Either put back the keys from a backup made before the upgrade. Keys
+   created since then are lost:
+
+   ```bash
+   docker compose exec -T mongo mongorestore --archive --gzip --drop \
+     --nsInclude=bert_studio.api_keys < bert-studio-mongo-YYYY-MM-DD.archive.gz
+   ```
+
+   or delete all keys and create new ones in the older version:
+
+   ```bash
+   docker compose exec -T mongo mongosh --quiet bert_studio \
+     --eval 'db.api_keys.deleteMany({})'
+   ```
+
+3. Check out the older version, then build and start it as above.

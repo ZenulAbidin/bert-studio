@@ -1,10 +1,12 @@
 import asyncio
+import hashlib
 from datetime import datetime
 from typing import List, Dict, Any, Optional
 from dataclasses import dataclass, asdict
 from pymongo import MongoClient  # type: ignore
 from pymongo.collection import Collection  # type: ignore
 from pymongo.database import Database  # type: ignore
+from pymongo.errors import DuplicateKeyError  # type: ignore
 from bson import ObjectId  # type: ignore
 import json
 
@@ -30,6 +32,15 @@ class APIKey:
     last_used_at: Optional[str] = None
     revoked: bool = False
 
+# API keys are 256-bit random strings, so one SHA-256 is enough: there is nothing to guess.
+KEY_HASH_PREFIX = "sha256:"
+
+
+def hash_api_key(key: str) -> str:
+    """The form in which an API key is stored. The key itself is never written."""
+    return KEY_HASH_PREFIX + hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
 class MongoDBManager:
     def __init__(self, connection_string: str = "mongodb://localhost:27017", database_name: str = "bert_studio"):
         self.client = MongoClient(connection_string)
@@ -48,6 +59,9 @@ class MongoDBManager:
         self.tasks_collection: Collection = self.db.custom_tasks
         self.api_keys_collection: Collection = self.db.api_keys
         
+        # Before the indexes: a key stored twice would keep the unique index from being built
+        self._hash_stored_api_keys()
+
         # Create indexes for better performance
         self._create_indexes()
     
@@ -76,9 +90,52 @@ class MongoDBManager:
         except Exception as e:
             # Firestore doesn't support creating indexes through MongoDB API
             # Indexes need to be created through Google Cloud Console
-            print(f"Warning: Could not create indexes (this is normal for Firestore): {e}")
+            print(f"Warning: Could not create indexes (this is normal for Firestore): {type(e).__name__}")
             print("For Firestore, create indexes through Google Cloud Console if needed.")
     
+    def _hash_stored_api_keys(self):
+        """Replace keys stored in plain text by older versions. Safe to repeat."""
+        try:
+            changed = 0
+            failed = set()
+            plain = {"key": {"$type": "string", "$not": {"$regex": "^" + KEY_HASH_PREFIX}}}
+            # Revoked records first: if any record of a key is revoked, the key is refused.
+            for doc in self.api_keys_collection.find(plain, {"key": 1, "revoked": 1}).sort("revoked", -1):
+                if doc["key"] in failed:
+                    continue  # its first record may be the revoked one, so don't convert only the other
+                try:
+                    changed += self._hash_stored_api_key(doc)
+                except Exception as e:
+                    failed.add(doc["key"])
+                    print(f"Warning: could not hash a stored API key yet: {type(e).__name__}")
+            if changed:
+                print(f"Replaced {changed} stored API key(s) by their hash")
+        except Exception as e:
+            # validate_api_key converts a key on its next use, so the server can still start.
+            # Print the type only: MongoDB's error text can contain the key.
+            print(f"Warning: could not hash the stored API keys yet: {type(e).__name__}")
+
+    def _hash_stored_api_key(self, doc: Dict[str, Any]) -> int:
+        """Convert one record. If the hash is already stored, the readable copy goes, but never its "revoked"."""
+        this_record = {"_id": doc["_id"], "key": doc["key"]}
+        hashed = hash_api_key(doc["key"])
+        if not self.api_keys_collection.find_one({"key": hashed}):
+            try:
+                return self.api_keys_collection.update_one(this_record, {"$set": {"key": hashed}}).modified_count
+            except DuplicateKeyError:
+                pass  # another process stored the hash in the meantime
+        # One step in the database: a copy that was revoked a moment ago is not deleted here.
+        deleted = self.api_keys_collection.delete_one({**this_record, "revoked": {"$ne": True}}).deleted_count
+        if not deleted and self.api_keys_collection.find_one(this_record):
+            # The copy is revoked. Pass that on first, then delete it.
+            self.api_keys_collection.update_many({"key": hashed}, {"$set": {"revoked": True}})
+            deleted = self.api_keys_collection.delete_one(this_record).deleted_count
+        return deleted
+
+    def _find_api_key(self, stored: str) -> Optional[Dict[str, Any]]:
+        """The record of a key; the revoked one if there are several."""
+        return self.api_keys_collection.find_one({"key": stored}, sort=[("revoked", -1)])
+
     def _task_to_dict(self, task: CustomTask) -> Dict[str, Any]:
         """Convert CustomTask to dictionary for MongoDB storage."""
         task_dict = asdict(task)
@@ -262,7 +319,7 @@ class MongoDBManager:
     
     def create_api_key(self, key: str) -> str:
         now = datetime.now().isoformat()
-        doc = {"key": key, "created_at": now, "revoked": False, "last_used_at": None}
+        doc = {"key": hash_api_key(key), "created_at": now, "revoked": False, "last_used_at": None}
         result = self.api_keys_collection.insert_one(doc)
         return str(result.inserted_id)
 
@@ -283,8 +340,16 @@ class MongoDBManager:
         return result.deleted_count > 0
 
     def validate_api_key(self, key: str) -> bool:
-        doc = self.api_keys_collection.find_one({"key": key, "revoked": False})
-        if doc:
+        try:
+            hashed = hash_api_key(key)
+        except UnicodeEncodeError:
+            return False  # not valid text, so never one of our keys
+        if not key.startswith(KEY_HASH_PREFIX):
+            # Records still in plain text. A stored hash itself must never be accepted as a key, hence the prefix check.
+            for plain in list(self.api_keys_collection.find({"key": key}).sort("revoked", -1)):
+                self._hash_stored_api_key(plain)
+        doc = self._find_api_key(hashed)
+        if doc and doc.get("revoked") is False:
             self.api_keys_collection.update_one({"_id": doc["_id"]}, {"$set": {"last_used_at": datetime.now().isoformat()}})
             return True
         return False

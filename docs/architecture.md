@@ -55,5 +55,5 @@ MongoDB database `bert_studio`:
 
 | Collection | Documents |
 |---|---|
-| `api_keys` | `key`, `created_at`, `revoked`, `last_used_at` |
+| `api_keys` | `key` (SHA-256 hash of the key), `created_at`, `revoked`, `last_used_at` |
 | `custom_tasks` | `name`, `description`, `model_id`, `tokenizer_code`, `model_code`, `function_code`, `tags`, `batch_mode`, `created_at`, `updated_at` |
